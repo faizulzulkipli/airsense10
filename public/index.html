@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CPAP Data Manager</title>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="vendor/chart.js"></script>
 <script src="config.js"></script>
 <style>
 :root{
@@ -423,7 +423,7 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
       <div class="card noprint">
         <h2>Therapy report</h2>
         <div class="row">
-          <div><label>Format</label><select id="repFormat"><option value="detailed">Detailed report</option><option value="clinic">Compliance and therapy (AirView-style layout)</option></select></div>
+          <div><label>Format</label><select id="repFormat"><option value="clinic">Compliance and therapy report (AirView-style)</option><option value="detailed">Detailed summary (7 sections)</option></select></div>
           <div><label>From</label><input type="date" id="repFrom"></div>
           <div><label>To</label><input type="date" id="repTo"></div>
           <div style="flex:0 0 auto"><button id="btnReport">Generate</button></div>
@@ -779,7 +779,12 @@ $('cfgSave').onclick = () => {
 
 async function doAuth(signup) {
   const email = $('authEmail').value.trim(), password = $('authPass').value;
-  if (!email || password.length < 6) return msg($('authMsg'), 'Enter an email and a password of at least 6 characters.', 'err');
+  if (!email || !password) return msg($('authMsg'), 'Enter your email and password.', 'err');
+  if (signup) {   // stronger rule for new accounts only, so existing users can still sign in
+    const common = /^(password|12345678|123456789|1234567890|qwertyuiop|abcd1234|admin12345|letmein123)/i;
+    if (password.length < 10 || !/[A-Za-z]/.test(password) || !/\d/.test(password) || common.test(password) || password.toLowerCase().includes(email.split('@')[0].toLowerCase()) && email.split('@')[0].length > 3)
+      return msg($('authMsg'), 'Use a password of at least 10 characters with letters and numbers. Do not use a common word or your email name.', 'err');
+  }
   msg($('authMsg'), signup ? 'Creating account…' : 'Signing in…');
   const { data, error } = signup ? await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } }) : await sb.auth.signInWithPassword({ email, password });
   if (error) return msg($('authMsg'), error.message, 'err');

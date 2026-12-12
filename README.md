@@ -24,8 +24,8 @@ Tab: **Dashboard, Daily, Compare, Import SD card, Report, Patients**. Tema kebir
 SleepHQ ialah perkhidmatan berasingan dengan algoritma sendiri. Gaya ini terinspirasi oleh susun atur dan jenis ringkasan yang serupa, bukan salinan; skor dan pemerhatian dikira oleh aplikasi ini. Pemerhatian bukan nasihat perubatan.
 
 ## Tab Report (laporan klinik, boleh cetak / simpan PDF)
-Pada tab Report ada pilihan **Format**:
-- **Detailed report:** laporan 7 bahagian (di bawah).
+Pada tab Report ada pilihan **Format** (lalai ialah gaya AirView):
+- **Detailed summary (7 sections):** laporan ringkasan 7 bahagian (di bawah).
 - **Compliance and therapy (AirView-style layout):** laporan klinik 4 halaman, disusun mengikut contoh *AirView Report Guide* (Compliance Report, Therapy Report: CPAP/APAP, Detailed Report). Halaman 1 **Compliance Report:** pesakit (nama, ID, DOB, umur), jalur Usage (hari guna, ≥ 4 jam, < 4 jam, jam guna, purata dan median), jalur peranti (no. siri, mod, min/max tekanan, EPR, tahap EPR, jenis mask, tiub), jalur Therapy (tekanan, leak, AI/HI/AHI, Apnea Index tengah/obstruktif/tidak diketahui, Cheyne-Stokes) dan graf "Usage - hours" (hijau 4 jam atau lebih, merah kurang dari 4 jam). Halaman 2 **Therapy Report:** empat graf bertindan setiap malam (Usage, Leak persentil ke-95 dengan garisan 24 L/min, Pressure persentil ke-95, AHI bertindan AI dan HI) dengan panel statistik di kiri. Halaman 3 **Detailed Report:** malam terakhir (statistik, graf tekanan dengan garisan tetapan min/max, graf leak dengan garisan 24, garis masa peristiwa Hypopnea / Central / Obstructive / RERA / Unknown). Halaman 4: jadual data harian. Tiada SpO₂ kerana kita tiada data oksimetri. Ini **bukan dokumen rasmi ResMed AirView**, tiada logo ResMed, dan tidak disahkan oleh ResMed.
 
 Pilih julat tarikh, tekan **Generate**, kemudian **Print / Save as PDF**. Laporan ada 7 bahagian dan pecah halaman dengan kemas. Dalam PDF, footer setiap halaman dibuang dan halaman 1 muat sepenuhnya (termasuk tetapan terkini):
@@ -54,10 +54,12 @@ Laporan kini menyatakan **Mask type** (cth. "Nasal") di halaman 1, pada baris te
 ## Struktur
 ```
 render.yaml        konfigurasi Render (static site)
-build.js           tulis public/config.js daripada Environment Variables
+build.js           tulis public/config.js, muat turun pustaka (vendor), pasang CSP
 schema.sql         jadual + keselamatan Supabase
 public/index.html  aplikasi penuh
 public/config.js   diganti semasa build
+public/vendor/     supabase-js dan Chart.js (dimuat turun semasa build, tidak masuk Git)
+public/_headers    header keselamatan (untuk hos yang membaca fail ini)
 ```
 
 ## Langkah 1: Supabase
@@ -70,7 +72,8 @@ public/config.js   diganti semasa build
 ## Langkah 2: Render
 1. Muat naik folder ini ke repositori GitHub.
 2. Render → *New* → *Blueprint* → pilih repositori (membaca `render.yaml`). Atau *New* → *Static Site*: Build Command `node build.js`, Publish Directory `public`.
-3. Isi Environment Variables: `SUPABASE_URL` dan `SUPABASE_ANON_KEY`.
+3. Isi Environment Variables: `SUPABASE_URL` dan `SUPABASE_ANON_KEY` (kunci anon atau publishable sahaja; `build.js` menolak kunci `service_role` dan `sb_secret_`).
+   Semasa build, `build.js` memuat turun `supabase-js@2.45.4` dan `chart.js@4.4.1` dari jsDelivr ke `public/vendor/`, jadi build memerlukan akses internet keluar. Jika muat turun gagal, build berhenti dan laman lama kekal.
 4. *Deploy*, kemudian letak URL Render di Supabase → Authentication → URL Configuration → Site URL.
 
 ### Jika pautan pengesahan emel gagal
@@ -87,7 +90,20 @@ Aplikasi kini menghantar alamat laman semasa sebagai `emailRedirectTo` dan memap
 Kad SD hanya menyimpan data terperinci untuk tempoh terhad, jadi import secara berkala (cth. sebulan sekali).
 
 ## Keselamatan
-Row Level Security aktif: setiap akaun hanya nampak pesakitnya sendiri. Kunci anon memang boleh didedahkan kepada browser.
+**Dalam kod:**
+- Row Level Security aktif: setiap akaun hanya nampak pesakitnya sendiri. Kunci anon memang boleh didedahkan kepada browser.
+- Pustaka JavaScript dihos sendiri (versi tetap), bukan dimuat dari CDN semasa laman dibuka, jadi CDN yang dikompromi tidak boleh menyuntik skrip.
+- `build.js` memasang Content Security Policy: hanya skrip dari laman sendiri dan satu skrip inline (dikunci dengan hash) boleh berjalan, dan sambungan rangkaian hanya ke projek Supabase anda. Header tambahan (`X-Frame-Options`, `nosniff`, HSTS, `Referrer-Policy`, `Permissions-Policy`) ada dalam `render.yaml`.
+- Pendaftaran akaun baharu memerlukan kata laluan sekurang-kurangnya 10 aksara dengan huruf dan nombor, bukan kata laluan biasa dan tidak mengandungi nama emel. Log masuk akaun lama tidak terjejas.
+
+**Anda perlu tetapkan di Supabase (tidak boleh dibuat oleh aplikasi):**
+1. *Authentication > URL Configuration*: Site URL dan Redirect URLs hanya domain anda.
+2. *Authentication > Providers > Email*: naikkan *Minimum password length* kepada 10 atau lebih, dan aktifkan *Leaked password protection* jika pelan anda menyokongnya.
+3. Aktifkan MFA jika tersedia, dan matikan pendaftaran terbuka (*Allow new users to sign up*) apabila semua pengguna sudah dibuat.
+4. Sandaran: pelan percuma tidak menjamin sandaran automatik, jadi eksport data berkala.
+5. Ini data kesihatan. Dapatkan persetujuan pesakit jika bukan data sendiri, dan semak keperluan undang-undang tempatan (di Malaysia, PDPA 2010).
+
+**Belum ada:** MFA dalam aplikasi, log audit akses, dan ujian penembusan.
 
 ## Nota
 - Diuji dengan fail EDF sintetik mengikut format ResMed dan data Supabase tiruan. Cuba dengan kad sebenar dan banding beberapa malam dengan OSCAR. Label isyarat, unit (leak L/s, isi padu L) dan nama peristiwa ialah tempat yang paling mungkin berbeza antara firmware.
