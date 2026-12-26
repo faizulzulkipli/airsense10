@@ -1,0 +1,5 @@
+{
+  "name": "CPAP Data Manager",
+  "description": "Web app for reading, analyzing, comparing, and reporting ResMed AirSense 10 SD card data stored in Supabase.",
+  "requestFramePermissions": []
+}

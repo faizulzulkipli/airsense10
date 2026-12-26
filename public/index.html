@@ -7,6 +7,7 @@
 <script src="vendor/supabase.js"></script>
 <script src="vendor/chart.js"></script>
 <script src="config.js"></script>
+<script src="mfz-report.js"></script>
 <style>
 :root{
   --bg:#edf3fc; --card:#fff; --ink:#13233f; --muted:#5a6b88; --line:#d3dff2;
@@ -129,7 +130,7 @@ button.cc{cursor:pointer}
 .avs.g b{color:#2f7d32}.avs.r b{color:#c0392b}.avs.y b{color:#a07800}.avs.b b{color:#3a53a4}.avs.p b{color:#6a3d92}.avs.p2 b{color:#9a73bd}
 .avct{font-weight:700;font-size:13px}.avct span{font-weight:400;font-size:10.5px;color:#5b6678}
 .rfoot{border-top:1px solid var(--line);margin-top:22px;padding-top:8px;font:10.5px ui-monospace,monospace;letter-spacing:.06em;color:var(--muted)}
-@page{size:A4;margin:9mm 11mm}
+@page{size:A4 portrait;margin:12mm}
 @media print{
   .site-foot{display:none!important}
   .rpage{border:0;border-radius:0;padding:0;margin:0;break-after:page;page-break-after:always}
@@ -205,11 +206,13 @@ tr.click:hover{background:color-mix(in srgb,var(--brand) 8%,transparent)}
 details{margin-top:10px}
 summary{cursor:pointer;color:var(--muted);font-size:14px}
 @media print{
-  body{background:#fff;color:#000}
+  html,body{display:block!important;height:auto!important;min-height:0!important;overflow:visible!important;background:#fff!important;color:#0f172a!important}
+  #app{display:block!important}
   .top,nav,.noprint,#tabs{display:none!important}
-  main{padding:0;max-width:none}
+  main{display:block!important;padding:0!important;max-width:none!important}
   .card,.kpi{border-color:#bbb;break-inside:avoid}
   section.tab:not(.printing){display:none!important}
+  section.tab.printing{display:block!important}
 }
 </style>
 </head>
@@ -421,14 +424,15 @@ summary{cursor:pointer;color:var(--muted);font-size:14px}
     <!-- Report -->
     <section id="tab-report" class="tab hidden">
       <div class="card noprint">
-        <h2>Therapy report</h2>
+        <h2>MFZ Clinical &amp; Audit Report</h2>
         <div class="row">
-          <div><label>Format</label><select id="repFormat"><option value="clinic">Compliance and therapy report (AirView-style)</option><option value="detailed">Detailed summary (7 sections)</option></select></div>
           <div><label>From</label><input type="date" id="repFrom"></div>
           <div><label>To</label><input type="date" id="repTo"></div>
+          <div style="max-width:155px"><label>Audit Sort</label><select id="repSort"><option value="desc">NEWEST FIRST</option><option value="asc">OLDEST FIRST</option></select></div>
           <div style="flex:0 0 auto"><button id="btnReport">Generate</button></div>
           <div style="flex:0 0 auto"><button class="ghost" id="btnPrint">Print / Save as PDF</button></div>
         </div>
+        <div id="repMsg"></div>
       </div>
       <div id="reportOut"></div>
     </section>
@@ -1623,346 +1627,76 @@ function buildTS(last, d) {
   return ts;
 }
 
-function buildReport(rows, p, appt, last, d) {
-  const used = rows.filter(r => r.usage_minutes > 0), n = rows.length, s = summarize(rows), ev = evTotals(rows);
-  const range = `${fLong(rows[0].session_date).toUpperCase()} — ${fLong(rows[rows.length - 1].session_date).toUpperCase()}`, sub = `THERAPY REPORT · ${range}`;
-  const medMin = medianOf(used.map(r => r.usage_minutes)), items = reportFindings(rows, s, last, ev), watch = items.filter(i => i.lvl === 'WATCH');
-  const compliant = s.ge4pct >= 70, s4 = streak(rows, r => r.usage_minutes >= 240), s5 = streak(rows, r => r.usage_minutes > 0 && isN(r.ahi) && r.ahi < 5), endDs = rows[rows.length - 1].session_date;
-  const avgPress = wmean(rows, r => pick(r, 'mp', 'avg', 'press_50')), rrAvg = wmean(rows, r => sv(r, 'rr', 'avg') ?? r.resp_rate_50), tvAvg = wmean(rows, r => sv(r, 'tv', 'avg'));
-  const domKey = ev && ev.total ? ['OA', 'CA', 'H', 'UA'].reduce((a, b) => ev[b] > ev[a] ? b : a) : null;
-  const domName = { OA: 'Obstructive', CA: 'Central', H: 'Hypopnea', UA: 'Unclassified' };
-  const dm = medMin === null ? '–' : `${Math.floor(medMin / 60)}<small> h </small>${pad(Math.round(medMin % 60))}<small>m</small>`;
-  const lastSet = (([...rows].reverse().find(r => r.settings)) || {}).settings || null;
-  let setNow = settingsView(lastSet);
-  const mMask = setNow.find(x => x[0] === 'Mask Type'), mCode = lastSet ? lastSet['S.Mask'] : undefined;
-  if (p.mask_type) { if (mMask) setNow = setNow.map(x => x[0] === 'Mask Type' ? ['Mask Type', p.mask_type] : x); else setNow.push(['Mask Type', p.mask_type]); }
-  if (p.tube_type) setNow.push(['Tube', p.tube_type]);
-  const maskName = p.mask_type || (mMask ? mMask[1] : null);
-  const maskNote = p.mask_type ? (mMask && mMask[1] !== p.mask_type ? `entered in the patient profile; the machine setting says ${mMask[1]}` : 'entered in the patient profile') : (mMask ? `from the machine setting${isN(mCode) ? ', code ' + mCode : ''}` : '');
-  const model = p.device_model || 'AirSense 10';
-  const g = (cap, big, note) => `<div><div class="cap">${cap}</div><div class="gv">${big}</div><div class="gn">${note}</div></div>`;
-  const pages = [];
-
-  // ---- 1. therapy summary ----
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rtop"><div><h1>Therapy summary <span class="rtag">SLEEP THERAPY · ${plural(n, 'night').toUpperCase()} ANALYZED</span></h1>
-      <div class="prep"><span class="cap">Prepared for</span> <span class="fld">${esc(p.full_name)}</span><span class="cap">Date of birth</span> <span class="fld">${esc(p.date_of_birth || '')}</span></div>
-      <div class="prep"><span class="cap">Device</span> <span>${esc(model)}</span><span class="cap" style="margin-left:14px">Mask type</span> <span><b>${esc(maskName || 'not recorded')}</b></span>${maskNote ? ` <span class="cap">(${esc(maskNote)})</span>` : ''}</div></div>
-      <div class="rstreak"><div class="cap">Nights in a row</div>
-        <p>${s4 ? `${plural(s4, 'night')} at 4 hours or more, through ${fShort(endDs)}` : 'No current run of nights at 4 hours or more'}</p>
-        <p>${s5 ? `${plural(s5, 'night')} under 5, the mark the AASM associates with well-controlled therapy, through ${fShort(endDs)}` : 'No current run of nights with AHI under 5'}</p></div></div>
-    <div class="rraise"><span class="cap">Worth raising with your doctor</span><span class="cap">${watch.length} flagged · details under findings</span></div>
-    <div class="rraise2">${watch.length ? watch.map(w => `<div><b>${esc(w.title)}</b> <span class="cap">${esc(w.tag)}</span></div>`).join('') : '<div class="muted">Nothing flagged in this period.</div>'}</div>
-    <div class="rbox"><div class="rb-h"><span class="cap">Compliance (${plural(n, 'night')})</span><span class="cap">${fMD(rows[0].session_date).toUpperCase()} TO ${fMD(endDs).toUpperCase()}</span></div>
-      <div class="rb-b"><div class="rb-row"><b style="font-size:15px">${s.ge4} of ${n} nights at 4 hours or more = ${num(s.ge4pct, 0)}%</b><span class="muted">Median usage (all nights): <b>${medMin === null ? '–' : hm(medMin)}</b></span></div>
-      <p class="small muted">Medicare counts a night of 4 hours or more and looks for that on 70% of nights in any 30 days in a row in the first 3 months of use (CMS LCD L33718). ${compliant ? 'This period meets that 70% mark.' : 'This period is under that 70% mark.'} Whether you meet your plan requirements depends on your insurer and prescription terms.</p></div></div>
-    <div class="rbox"><div class="rb-h"><span class="cap">Summary at a glance</span><span class="cap">CPAP · ${plural(n, 'night').toUpperCase()}</span></div>
-      <div class="glance">
-        ${g('AHI', `${num(s.ahi, 1)} <small>/hr</small>`, `${s.ahi !== null && s.ahi < 5 ? 'Under 5' : 'At or above 5'} · the under-5 mark the AASM associates with well-controlled therapy`)}
-        ${g('Compliance', `${num(s.ge4pct, 0)} <small>%</small>`, `Nights ≥ 4h, ${n} nights`)}
-        ${g('Usage (median)', dm, '4h or more · Medicare threshold 4h')}
-        ${g('Leak (avg)', `${num(s.lk50, 1)} <small>L/min</small>`, `${s.lk50 !== null && s.lk50 < LEAK_LINE ? 'Under' : 'At or above'} 24 · ResMed's mask-seal line for its own machines; a comparison, not proof it was met`)}
-        ${g('Pressure (avg / P95)', `${num(avgPress, 1)} <small>/ ${num(s.mp95, 1)}</small>`, 'cmH₂O')}
-        ${g('Resp. rate', `${num(rrAvg, 1)} <small>bpm</small>`, `${isN(rrAvg) && rrAvg >= 12 && rrAvg <= 20 ? 'Within' : 'Outside'} 12-20 · general adult reference`)}
-        ${g('Tidal volume', `${num(isN(tvAvg) ? tvAvg / 1000 : null, 2)} <small>L</small>`, 'Common general adult reference: about 0.5 L per breath for an average adult man, about 0.4 L for an average adult woman (not a personal target)')}
-        ${g('Dominant event', domKey ? `<span class="dom">${domName[domKey]}</span>` : '–', domKey ? 'See event distribution' : 'No event data imported')}
-      </div></div>
-    <div class="rset"><span class="cap">Newest settings</span><span>${esc([model, ...['Therapy Mode', 'Mask Type', 'Pressure', 'EPR', 'Humidity'].map(k => { const f = setNow.find(x => x[0] === k); return f ? (k === 'EPR' ? 'EPR ' + f[1] : k === 'Humidity' ? 'Humidifier ' + f[1] : k === 'Mask Type' ? 'Mask ' + f[1] : f[1]) : null; }).filter(Boolean)].join('  ·  '))}</span></div>
-    ${repFoot}</section>`);
-
-  // ---- 2. findings ----
-  const wellItems = [];
-  if (isN(s.ahi) && s.ahi < 5) wellItems.push('AHI under 5');
-  const ahis = used.map(r => r.ahi).filter(isN);
-  if (ahis.length >= 2 && isN(last.ahi) && last.ahi === Math.min(...ahis)) wellItems.push('Lowest AHI this period');
-  if (compliant) wellItems.push('Compliance target met');
-  if (isN(s.lk50) && s.lk50 < LEAK_LINE) wellItems.push('Typical leak under 24 L/min');
-  const stood = [...rows].reverse().filter(r => !(r.usage_minutes > 0) || r.usage_minutes < 240 || (isN(r.ahi) && r.ahi >= 5));
-  const crossed = r => { const lo = !(r.usage_minutes > 0) ? 'no therapy recorded' : r.usage_minutes < 240 ? 'under 4 hours' : '', hi = isN(r.ahi) && r.ahi >= 5 ? 'AHI 5 or more' : ''; return [hi, lo].filter(Boolean).join(', '); };
-  const qs = watch.filter(w => w.q).map(w => w.q);
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rsec"><h2>Findings</h2><span class="cap">${items.length} items · ${watch.length} flagged for review</span></div>
-    <p class="small muted">Items marked WATCH are worth raising with your doctor. Ask what they mean for you. Drawn from the ${esc(model)} SD card. Items that say "tonight" describe the most recent recorded night in this report (${fShort(last.session_date)}).</p>
-    <p class="lead">Your AHI has averaged ${num(s.ahi, 1)} over ${plural(n, 'night')}${isN(s.ahi) ? (s.ahi < 5 ? ', within the under-5 mark the AASM associates with well-controlled therapy' : ', at or above the under-5 mark the AASM associates with well-controlled therapy') : ''}. Averaging ${num(s.avgUsedMin / 60, 1)} hours per night. Your leak has averaged ${num(s.lk50, 1)} L/min${isN(s.lk50) ? (s.lk50 < LEAK_LINE ? ', under 24 L/min' : ', at or above 24 L/min') : ''}. ResMed sets its 24 L/min mask-seal line for the level a night's leak stays under 70% of the time, so an average leak under it does not by itself show the line was met.</p>
-    <div>${items.map(i => `<div class="finding"><span class="flag ${i.lvl === 'WATCH' ? 'watch' : ''}">${i.lvl}</span><div><b>${esc(i.title)}</b> <span class="cap">${esc(i.tag)}</span><div>${esc(i.body)}</div></div></div>`).join('')}</div>
-    ${wellItems.length ? `<div class="well"><span class="cap">What's going well</span> ${wellItems.map(esc).join('  ·  ')}</div>` : ''}
-    <div class="cap" style="margin-top:14px">Nights that stood out</div>
-    <p class="small muted">A night is listed when it had an AHI of 5 or more (outside the under-5 mark the AASM associates with well-controlled therapy) or under 4 hours of use (the Medicare 4-hour line).</p>
-    ${stood.length ? `<table class="rtbl"><tr><th>Night</th><th>Crossed</th><th>Therapy</th></tr>${stood.slice(0, 14).map(r => `<tr><td><b>${fShort(r.session_date)}</b></td><td>${crossed(r)}</td><td><b>${isN(r.ahi) ? `AHI ${num(r.ahi, 1)} · ` : ''}${hm(r.usage_minutes)}</b></td></tr>`).join('')}</table>${stood.length > 14 ? `<p class="small muted">and ${stood.length - 14} more earlier nights.</p>` : ''}` : '<p>No night crossed these lines in this period.</p>'}
-    ${qs.length ? `<div class="cap" style="margin-top:16px">Questions for your doctor</div><ol class="qs">${qs.map(q => `<li>${esc(q)}</li>`).join('')}</ol>` : ''}
-    ${repFoot}</section>`);
-
-  // ---- 3. events, trends, latest night ----
-  const sorted = ev ? ['OA', 'CA', 'H', 'UA'] : [];
-  const evRows = ev ? sorted.map(k => { const pct = ev.total ? ev[k] / ev.total * 100 : 0; return `<tr><td>${{ OA: 'Obstructive', CA: 'Central', H: 'Hypopnea', UA: 'Unclassified' }[k]}</td><td class="num">${ev[k]}</td><td class="num">${num(ev[k] / ev.hrs, 1)}</td><td class="num"><span class="bar" style="width:${Math.round(pct * 0.6) + 2}px"></span> ${num(pct, 0)}%</td></tr>`; }).join('') + `<tr><td class="cap">Total</td><td class="num">${ev.total}</td><td class="num">${num(ev.total / ev.hrs, 1)}</td><td class="num">100%</td></tr>` : '';
-  const series = used.slice(-60);
-  const trend = (label, avgV, lastV, vals) => `<tr><td>${label}</td><td class="num">${avgV}</td><td class="num">${lastV}</td><td>${spark(vals)}</td><td class="num">${direction(vals)}</td></tr>`;
-  const ex = d.events || [], apSec = ex.filter(e => ['OA', 'CA', 'UA'].includes(eventKind(e.event_type))).reduce((a, e) => a + e.duration_sec, 0);
-  const lnEv = isN(last.oa_count) ? { OA: last.oa_count, CA: last.ca_count, H: last.h_count, UA: last.ua_count } : null, lnHrs = last.usage_minutes / 60;
-  const lnTot = lnEv ? lnEv.OA + lnEv.CA + lnEv.H + lnEv.UA : null;
-  const m3 = (r, k, f, dd = 1, mul = 1) => { const v = sv(r, k, f); return isN(v) ? num(v * mul, dd) : '–'; };
-  pages.push(`<section class="rpage">${repHead(sub)}
-    ${ev && domKey ? `<div class="rbox"><div class="rb-b rb-row"><div><div class="cap">Period finding</div><h2 style="margin:4px 0"><span class="dom">${DOM[domKey][0]}</span> event pattern across ${plural(n, 'night')}</h2><p class="small muted" style="max-width:480px;margin:0">${DOM[domKey][1]}</p></div>
-      <div style="text-align:right"><div style="font-size:34px;font-weight:700">${num(ev[domKey] / ev.total * 100, 0)}<small>%</small></div><div class="cap">${ev[domKey]} of ${ev.total} events in the AHI</div></div></div></div>` : '<div class="msg info">No event data is stored for this period. Import the EVE files from the SD card to see the event pattern.</div>'}
-    <div class="two">
-      <div><div class="rsec"><h3>Event distribution</h3><span class="cap">${plural(n, 'night')} period</span></div>
-        ${ev ? `<table class="rtbl"><tr><th>Type</th><th class="num">Count</th><th class="num">Rate /hr</th><th class="num">% of total</th></tr>${evRows}</table>
-        <p class="small muted">Percentages are shares of the events in the AHI, which leaves out RERAs (${ev.RERA} in this period, ${num(ev.RERA / ev.hrs, 1)}/hr). The findings section uses the apnea-subtype ratio (centrals vs. obstructives only).</p>
-        <p class="small muted">Event rates are counted events divided by total therapy hours. The AHI figures elsewhere come from the machine's own nightly summary, so the two can differ slightly.</p>` : '<p class="muted">Not available.</p>'}</div>
-      <div><div class="rsec"><h3>Period trends</h3><span class="cap">${plural(series.length, 'night')} · ${series.length} points</span></div>
-        <table class="rtbl"><tr><th>Metric</th><th class="num">${plural(n, 'night')}</th><th class="num">${fMD(last.session_date)}</th><th>Trend</th><th class="num">Dir.</th></tr>
-        ${trend('AHI', `${num(s.ahi, 1)}<small>/hr</small>`, num(last.ahi, 1), series.map(r => r.ahi))}
-        ${trend('Usage', medMin === null ? '–' : hm(medMin), hm(last.usage_minutes), series.map(r => r.usage_minutes))}
-        ${trend('Leak', `${num(s.lk50, 1)}<small>L/min</small>`, num(pick(last, 'lk', 'p50', 'leak_50'), 1), series.map(r => pick(r, 'lk', 'p50', 'leak_50')))}
-        ${trend('Pressure', `${num(avgPress, 1)}<small>cmH₂O</small>`, num(pick(last, 'mp', 'avg', 'press_50'), 1), series.map(r => pick(r, 'mp', 'avg', 'press_50')))}
-        ${trend('Events / night', ev ? `${num(meanOf(used.map(nightEvents)), 1)}<small>avg</small>` : '–', lnTot === null ? '–' : lnTot, series.map(nightEvents))}</table></div></div>
-    <div class="rsec" style="margin-top:18px"><div><h3 style="margin:0">Most recent night · ${fLong(last.session_date)}</h3><div class="cap">${t12(last.first_on)} — ${t12(last.last_off)} · ${hm(last.usage_minutes).toUpperCase()} SESSION</div></div>
-      <div style="text-align:right"><span class="cap">AHI</span> <b style="font-size:16px">${num(last.ahi, 1)}</b>${lnEv && ex.length >= 0 ? `<div class="small">${secFmt(apSec)} in apneas (${num(apSec / (last.usage_minutes * 60) * 100, 2)}% of usage)†</div>` : ''}</div></div>
-    <p class="small muted">Shown in detail because it is the most recent night. One night can look very different from the rest; the period tables above summarize all ${plural(n, 'night')}.</p>
-    <div class="two">
-      <div>${lnEv ? `<table class="rtbl"><tr><th>Event type</th><th class="num">Count</th><th class="num">Rate /hr</th></tr>${['OA', 'CA', 'H', 'UA'].map(k => `<tr><td>${{ OA: 'Obstructive', CA: 'Central', H: 'Hypopnea', UA: 'Unclassified' }[k]}</td><td class="num">${lnEv[k]}</td><td class="num">${num(lnEv[k] / lnHrs, 1)}</td></tr>`).join('')}<tr><td class="cap">Total</td><td class="num">${lnTot}</td><td class="num">${num(lnTot / lnHrs, 1)}</td></tr></table>` : '<p class="muted">No event data stored for this night.</p>'}</div>
-      <div><table class="rtbl"><tr><th>Metric</th><th class="num">Avg</th><th class="num">P95</th><th class="num">Max</th></tr>
-        <tr><td>Leak <span class="cap">L/min</span></td><td class="num">${m3(last, 'lk', 'p50')} <span class="cap">(typical)</span></td><td class="num">${m3(last, 'lk', 'p95')}</td><td class="num">${m3(last, 'lk', 'max')}</td></tr>
-        <tr><td>Pressure <span class="cap">cmH₂O</span></td><td class="num">${m3(last, 'mp', 'avg')}</td><td class="num">${m3(last, 'mp', 'p95')}</td><td class="num">${m3(last, 'mp', 'max')}</td></tr>
-        <tr><td>Resp. rate <span class="cap">bpm</span></td><td class="num">${m3(last, 'rr', 'avg')}</td><td class="num">${m3(last, 'rr', 'p95')}</td><td class="num">${m3(last, 'rr', 'max')}</td></tr>
-        <tr><td>Tidal vol <span class="cap">L</span></td><td class="num">${m3(last, 'tv', 'avg', 2, 0.001)}</td><td class="num">${m3(last, 'tv', 'p95', 2, 0.001)}</td><td class="num">${m3(last, 'tv', 'max', 2, 0.001)}</td></tr>
-        <tr><td>Minute vent <span class="cap">L/min</span></td><td class="num">${m3(last, 'mv', 'avg')}</td><td class="num">${m3(last, 'mv', 'p95')}</td><td class="num">${m3(last, 'mv', 'max')}</td></tr>
-        <tr><td>Flow lim</td><td class="num">${m3(last, 'fl', 'avg', 2)}</td><td class="num">${m3(last, 'fl', 'p95', 2)}</td><td class="num">${m3(last, 'fl', 'max', 2)}</td></tr>
-        <tr><td>Snore idx</td><td class="num">${m3(last, 'sn', 'avg', 2)}</td><td class="num">${m3(last, 'sn', 'p95', 2)}</td><td class="num">${m3(last, 'sn', 'max', 2)}</td></tr></table></div></div>
-    <p class="small muted">Leak shows the machine's own headline leak figure (the median), matching your device app; other metrics in the Avg column are means. † Time in apneas covers obstructive, central and unclassified apneas. Hypopnea durations are not included.</p>
-    ${repFoot}</section>`);
-
-  // ---- 4. nightly log ----
-  const ahiBar = a => isN(a) ? `<span class="track"><span class="fill" style="width:${Math.round(clamp(a / 5, 0, 1) * 100)}%"></span></span>` : '';
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rsec"><h2>Nightly log</h2><span class="cap">${plural(used.length, 'qualifying night')} · newest first</span></div>
-    <table class="rtbl log"><tr><th>Date</th><th class="num">AHI</th><th>AHI scale · 0-5</th><th class="num">Hours</th><th class="num">Leak L/min</th><th class="num">Leak P95</th><th class="num">Press cmH₂O</th><th class="num">Events</th></tr>
-    ${[...used].reverse().map(r => `<tr><td><b>${fShort(r.session_date)}</b></td><td class="num ${isN(r.ahi) && r.ahi >= 5 ? 'hot' : ''}"><b>${num(r.ahi, 1)}</b></td><td>${ahiBar(r.ahi)}</td><td class="num">${hm(r.usage_minutes)}</td><td class="num">${num(pick(r, 'lk', 'p50', 'leak_50'), 1)}</td><td class="num">${num(pick(r, 'lk', 'p95', 'leak_95'), 1)}</td><td class="num">${num(pick(r, 'mp', 'avg', 'press_50'), 1)}</td><td class="num">${nightEvents(r) ?? '–'}</td></tr>`).join('')}</table>
-    <p class="small muted">Leak P95 is the level a night's leak stayed under 95% of the time. A dash means the P95 is not stated for that night, either because none was recorded or because the machine records leak as one average, which this column leaves out.</p>
-    <div class="three"><div><div class="cap">Period median</div><div class="gv" style="font-size:20px">${num(medianOf(ahis), 1)} <small>AHI /hr</small></div><div class="gn">${ahis.length ? `Lowest ${num(Math.min(...ahis), 1)} · Highest ${num(Math.max(...ahis), 1)}` : ''}</div></div>
-      <div><div class="cap">Usage median</div><div class="gv" style="font-size:20px">${medMin === null ? '–' : hm(medMin)}</div><div class="gn">${used.length ? `Longest ${hm(Math.max(...used.map(r => r.usage_minutes)))} · Shortest ${hm(Math.min(...used.map(r => r.usage_minutes)))}` : ''}</div></div>
-      <div><div class="cap">Nights without therapy</div><div class="gv" style="font-size:20px">${n - used.length} <small>nights</small></div><div class="gn">${n - used.length ? 'Within this period' : 'None in this period'}</div></div></div>
-    ${repFoot}</section>`);
-
-  // ---- 5. machine settings ----
-  const chg = settingsChanges(rows);
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rsec"><h2>Machine settings</h2><span class="cap">Newest settings, and changes from the machine's record</span></div>
-    ${setNow.length ? `<div class="setgrid">${setNow.map(([k, v]) => `<div><span class="muted">${esc(k)}</span> <b class="mono">${esc(v)}</b></div>`).join('')}</div>` : '<p class="muted">No device settings were found in the imported data.</p>'}
-    ${maskName ? `<p class="small"><b>Mask type: ${esc(maskName)}</b> (${esc(maskNote)}). The AirSense 10 does not detect which mask you wear. It uses the Mask setting chosen in the machine menu (Settings, Accessories, Mask: Full Face, Nasal or Pillows). Please check that this matches the mask you use.</p>` : ''}
-    <p class="small muted">These settings were read from the most recent night's record, not the machine's current settings, so a change made since that night is not shown here.</p>
-    <div class="cap" style="margin-top:14px">Settings changed during this period</div>
-    ${chg.length ? chg.map(c => `<p style="margin:6px 0">${esc(c)}</p>`).join('') : '<p class="muted">No changes recorded during this period.</p>'}
-    <p class="small muted">From the machine's own daily record, which keeps one set of settings per day of use. A change made during a night can be listed a day after it took effect, and a setting changed more than once in a day shows only its last value. Codes this report cannot translate are shown as "code N".</p>
-    ${repFoot}</section>`);
-
-  // ---- 6. 90-night calendar ----
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rsec"><h2>90-night calendar</h2><span class="cap">One box per night · darker = more severe</span></div>
-    <div class="rsec"><h3>AHI per night</h3><span class="cap">90 nights ending ${fShort(endDs)}</span></div>
-    ${cal90(endDs)}
-    <p class="small muted">Shades step at an AHI of 5, 15 and 30. Under 5 is the mark the AASM associates with well-controlled therapy; the 15 and 30 steps are borrowed from the steps used to sort AHI at diagnosis, used here only to shade the calendar. Darker means a higher AHI, so the scale survives a black-and-white printout.</p>
-    ${repFoot}</section>`);
-
-  // ---- 7. single-night time series ----
-  const ts = buildTS(last, d);
-  pages.push(`<section class="rpage">${repHead(sub)}
-    <div class="rsec"><h2>Time-series · ${fLong(last.session_date)}</h2><span class="cap">Single-night detail</span></div>
-    ${ts}
-    <p class="small" style="margin-top:16px;border-top:1px solid var(--ink);padding-top:10px;max-width:640px"><b>About this report.</b> MFZ CPAP Data Manager generates this summary from SD-card data exported by your CPAP device. CPAP metrics, event detection, and flags are computed on-device and reflect what your machine recorded, not a clinical sleep study. The parsing, derived figures, and plain-English notes are produced by software and provided as-is; they may contain errors, so verify any number that matters for a medical or insurance decision against your machine or its official app. This report is a tool to help you and your physician have a better conversation; it is not medical advice, not a diagnosis, and does not replace consultation with a sleep specialist.</p>
-    <p class="small mono">Generated ${fLong(new Date().toISOString().slice(0, 10))}</p>
-    ${repFoot}</section>`);
-
-  return `<div id="reportCard" class="rep">${pages.join('')}</div>`;
+function ensureMfzCss() {
+  if (!window.MFZReport || $('mfzReportCss')) return;
+  const st = document.createElement('style');
+  st.id = 'mfzReportCss';
+  st.textContent = window.MFZReport.MFZ_REPORT_CSS;
+  document.head.appendChild(st);
 }
-
-// ---------- Clinic reports laid out like the compliance / therapy / detailed reports clinics know from ResMed AirView (not an official ResMed document) ----------
-const AV = { green: '#8cc084', red: '#d9534f', yellow: '#f2c230', blue: '#7f95d9', purple: '#8a5cb0', purple2: '#c8a9e3' };
-function nightChart(rows, o) {
-  const W = 560, H = o.h || 130, mL = 30, mR = 6, mT = 8, mB = o.dayLabels ? 28 : 18, n = rows.length, pw = W - mL - mR, ph = H - mT - mB, y0 = o.y0 || 0, rg = (o.y1 - y0) || 1;
-  const slot = pw / Math.max(n, 1), cx = i => mL + slot * (i + 0.5), Y = v => mT + ph - (clamp(v, y0, o.y1) - y0) / rg * ph;
-  let g = '';
-  const ticks = o.ticks || [0, 0.5, 1].map(f => y0 + rg * f);
-  ticks.forEach(v => { const y = Y(v); g += `<line x1="${mL}" x2="${W - mR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#d9dde4" stroke-width="0.6"/><text x="${mL - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8.5" font-family="ui-monospace,monospace" fill="#5b6678">${num(v, rg < 10 ? 1 : 0)}</text>`; });
-  const bw = Math.max(1, slot * 0.78);
-  rows.forEach((r, i) => {
-    const x = cx(i) - bw / 2;
-    if (o.stack) { let acc = 0; o.stack.forEach(sg => { const v = sg.fn(r); if (!isN(v) || v <= 0) return; const ya = Y(acc + v), yb = Y(acc); g += `<rect x="${x.toFixed(1)}" y="${ya.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0, yb - ya).toFixed(1)}" fill="${sg.color}"/>`; acc += v; }); }
-    else if (o.bars) { const v = o.bars(r); if (!isN(v) || v <= 0) return; const y = Y(v); g += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${(mT + ph - y).toFixed(1)}" fill="${o.barColor ? o.barColor(r) : AV.blue}"/>`; }
-  });
-  (o.lines || []).forEach(l => {
-    let d = '', pen = false;
-    rows.forEach((r, i) => { const v = l.fn(r); if (!isN(v)) { pen = false; return; } d += `${pen ? 'L' : 'M'}${cx(i).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; });
-    g += `<path d="${d}" fill="none" stroke="${l.color || '#222'}" stroke-width="1.2" ${l.dash ? `stroke-dasharray="${l.dash}"` : ''}/>`;
-  });
-  if (isN(o.ref)) { const y = Y(o.ref); g += `<line x1="${mL}" x2="${W - mR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#444" stroke-width="0.9" stroke-dasharray="1.5 2.5"/>`; }
-  const dn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], every = Math.max(1, Math.ceil(n / 15));
-  rows.forEach((r, i) => {
-    const dt = new Date(r.session_date + 'T12:00:00Z'), wd = dt.getUTCDay(), x = cx(i).toFixed(1);
-    if (i % every === 0) g += `<text x="${x}" y="${H - (o.dayLabels ? 14 : 4)}" text-anchor="middle" font-size="8.5" font-family="ui-monospace,monospace" fill="#5b6678">${dt.getUTCDate()}</text>`;
-    if (o.dayLabels && n <= 62 && wd === 0) g += `<text x="${x}" y="${H - 3}" text-anchor="middle" font-size="7.5" font-family="ui-monospace,monospace" fill="#8a94a6">Sun</text>`;
-  });
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(o.label || '')}" style="display:block">${g}</svg>`;
-}
-function ageAt(dob, ds) { if (!dob) return null; const a = new Date(dob + 'T12:00:00Z'), b = new Date(ds + 'T12:00:00Z'); let y = b.getUTCFullYear() - a.getUTCFullYear(); if (b.getUTCMonth() < a.getUTCMonth() || (b.getUTCMonth() === a.getUTCMonth() && b.getUTCDate() < a.getUTCDate())) y--; return y >= 0 && y < 130 ? y : null; }
-function timeChart(sr, vals, o) {
-  const W = 560, H = o.h || 104, mL = 30, mR = 6, mT = 6, mB = 16, pw = W - mL - mR, ph = H - mT - mB, x0 = sr.t[0], x1 = sr.t[sr.t.length - 1] + 1, y0 = o.y0 || 0, rg = (o.y1 - y0) || 1;
-  const X = m => mL + (m - x0) / ((x1 - x0) || 1) * pw, Y = v => mT + ph - (clamp(v, y0, o.y1) - y0) / rg * ph;
-  let g = '';
-  [0, 0.5, 1].forEach(f => { const v = y0 + rg * f, y = Y(v); g += `<line x1="${mL}" x2="${W - mR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#d9dde4" stroke-width="0.6"/><text x="${mL - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="8.5" font-family="ui-monospace,monospace" fill="#5b6678">${num(v, rg < 10 ? 1 : 0)}</text>`; });
-  (o.refs || []).forEach(rf => { const y = Y(rf.v); g += `<line x1="${mL}" x2="${W - mR}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#222" stroke-width="0.9" stroke-dasharray="${rf.dash || '1.5 2.5'}"/>`; });
-  let d = '', pen = false;
-  vals.forEach((v, i) => { const t = sr.t[i]; if (!isN(v) || (i && t - sr.t[i - 1] > 5)) { pen = false; if (!isN(v)) return; } d += `${pen ? 'L' : 'M'}${X(t).toFixed(1)},${Y(v).toFixed(1)}`; pen = true; });
-  g += `<path d="${d}" fill="none" stroke="${o.color || '#2547a8'}" stroke-width="1"/>`;
-  for (let i = 0; i <= 8; i++) { const m = x0 + (x1 - x0) * i / 8; g += `<text x="${X(m).toFixed(1)}" y="${H - 4}" text-anchor="${i === 8 ? 'end' : 'middle'}" font-size="8.5" font-family="ui-monospace,monospace" fill="#5b6678">${clock(m)}</text>`; }
-  return `<div class="avct">${o.title} <span>(${o.unit})</span></div><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${esc(o.title)} through the night" style="display:block">${g}</svg>`;
-}
-function eventTimeline(d, last) {
-  const ex = (d && d.events) || [], sr = d && d.series, kinds = [['H', 'Hypopnea'], ['CA', 'Central'], ['OA', 'Obstructive'], ['RERA', 'RERA'], ['UA', 'Unknown']];
-  let x0, x1;
-  if (sr && sr.t && sr.t.length) { x0 = sr.t[0]; x1 = sr.t[sr.t.length - 1] + 1; }
-  else if (ex.length) { x0 = Math.min(...ex.map(e => e.onset_sec / 60)); x1 = Math.max(...ex.map(e => e.onset_sec / 60 + e.duration_sec / 60)) + 1; }
-  else return '<p class="muted small">No events were imported for this night.</p>';
-  const W = 560, mL = 70, mR = 6, rh = 18, H = kinds.length * rh + 20, pw = W - mL - mR, X = m => mL + (m - x0) / ((x1 - x0) || 1) * pw;
-  let g = '';
-  kinds.forEach(([k, name], i) => {
-    const y = 4 + i * rh;
-    g += `<line x1="${mL}" x2="${W - mR}" y1="${y + rh / 2}" y2="${y + rh / 2}" stroke="#e3e7ee" stroke-width="0.6"/><text x="${mL - 6}" y="${y + rh / 2 + 3}" text-anchor="end" font-size="9" font-family="system-ui,sans-serif" fill="#333">${name}</text>`;
-    ex.filter(e => eventKind(e.event_type) === k).forEach(e => { const x = X(e.onset_sec / 60), w = Math.max(1.2, e.duration_sec / 60 / ((x1 - x0) || 1) * pw); g += `<rect x="${x.toFixed(1)}" y="${y + 2}" width="${w.toFixed(1)}" height="${rh - 4}" fill="${e.duration_sec >= 10 ? '#1e3a8a' : '#6b86c9'}"/>`; });
-  });
-  for (let i = 0; i <= 8; i++) { const m = x0 + (x1 - x0) * i / 8; g += `<text x="${X(m).toFixed(1)}" y="${H - 4}" text-anchor="${i === 8 ? 'end' : 'middle'}" font-size="8.5" font-family="ui-monospace,monospace" fill="#5b6678">${clock(m)}</text>`; }
-  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Events through the night" style="display:block">${g}</svg>`;
-}
-function buildClinicReport(rows, p, d, last) {
-  const s = summarize(rows), n = rows.length, from = rows[0].session_date, to = rows[n - 1].session_date, model = p.device_model || 'AirSense 10';
-  const used = rows.filter(r => r.usage_minutes > 0);
-  const lastSet = (([...rows].reverse().find(r => r.settings)) || {}).settings || null;
-  let set = settingsView(lastSet); const mMask = set.find(x => x[0] === 'Mask Type');
-  if (p.mask_type) { if (mMask) set = set.map(x => x[0] === 'Mask Type' ? ['Mask Type', p.mask_type] : x); else set.push(['Mask Type', p.mask_type]); }
-  const maskName = p.mask_type || (mMask ? mMask[1] : null), getS = k => (set.find(x => x[0] === k) || [])[1];
-  const modeName = getS('Therapy Mode') || '–', pr = getS('Pressure') || '', epr = getS('EPR') || '';
-  const prM = pr.match(/^([\d.]+) – ([\d.]+)/), prC = pr.match(/^([\d.]+) cmH/), eprM = epr.match(/^(?:(.*), )?Level (\d+)$/);
-  const devRows = [['Serial number', esc(p.device_serial || '–')], ['Mode', esc(modeName)]];
-  if (prM) devRows.push(['Min Pressure', `${prM[1]} cmH₂O`], ['Max Pressure', `${prM[2]} cmH₂O`]); else if (prC) devRows.push(['Set Pressure', `${prC[1]} cmH₂O`]);
-  devRows.push(['EPR', esc(!epr ? '–' : /^Off/.test(epr) ? 'Off' : eprM && eprM[1] ? eprM[1] : epr)], ['EPR level', esc(eprM ? eprM[2] : '–')], ['Mask type', esc(maskName || '–')]);
-  if (p.tube_type) devRows.push(['Tube', esc(p.tube_type)]);
-  const age = ageAt(p.date_of_birth, to), range = `${fMD(from)} – ${fShort(to)}`;
-  const sub = `${fShort(from).toUpperCase()} – ${fShort(to).toUpperCase()}`;
-  const hml = m => { const t = Math.round(m || 0); return `${Math.floor(t / 60)} hours ${t % 60} minutes`; };
-  const pct = (a, b) => b ? `${num(a / b * 100, 0)}%` : '–';
-  const medUse = medianOf(used.map(r => r.usage_minutes)), ge4 = s.ge4, lt4 = used.length - ge4, none = n - used.length;
-  const lk = (k, st, fb) => r => pick(r, k, st, fb);
-  const avgOf = fn => meanOf(used.map(fn));
-  const f1 = v => num(v, 1), f2 = v => num(v, 2);
-  const csrSum = rows.filter(r => isN(r.csr_minutes)).reduce((a, r) => a + r.csr_minutes, 0), hasCsr = rows.some(r => isN(r.csr_minutes));
-  const csrTxt = hasCsr ? `${num(csrSum / (used.length || 1), 0)} minutes (${num(s.csrPct, 0)}%)` : '–';
-  const head = (title, sec) => `<div class="avhead"><div><div class="avt">${title}</div></div><div class="avpat"><b>${esc(p.full_name || '')}</b><b>${range}</b><span>Patient ID: ${esc(p.ic_or_ref || '–')}</span><span>DOB: ${esc(p.date_of_birth || '–')}${age !== null ? `</span><span>Age: ${age} years` : ''}</span></div></div>`;
-  const band = (l, r) => `<div class="avband"><span>${l}</span><span>${r || ''}</span></div>`;
-  const line = (l, v, cls) => `<div class="avln ${cls || ''}"><span>${l}</span><span>${v}</span></div>`;
-  const pages = [];
-
-  // ---- 1. Compliance report ----
-  pages.push(`<section class="rpage">${repHead(sub)}${head('Compliance Report')}
-    ${band('Usage', `${fShort(from)} – ${fShort(to)}`)}
-    ${line('<b>Usage days</b>', `<b>${used.length}/${n} days (${pct(used.length, n)})</b>`)}
-    ${line('<b>≥ 4 hours</b>', `<b>${ge4} days (${pct(ge4, n)})</b>`, 'in')}
-    ${line('<b>&lt; 4 hours</b>', `<b>${lt4} days (${pct(lt4, n)})</b>`, 'in')}
-    ${line('Usage hours', hml(s.totalMin))}
-    ${line('Average usage (total days)', hml(s.avgUsageMin), 'in2')}
-    ${line('Average usage (days used)', hml(s.avgUsedMin), 'in2')}
-    ${line('Median usage (days used)', medUse === null ? '–' : hml(medUse), 'in2')}
-    ${band(esc(model))}
-    ${devRows.map(([k, v]) => line(k, v)).join('')}
-    ${band('Therapy')}
-    <div class="avth"><span>Pressure - cmH₂O</span><span>Median: <b>${f1(s.mp50)}</b></span><span>95th percentile: <b>${f1(s.mp95)}</b></span><span>Maximum: <b>${f1(s.mpMax)}</b></span></div>
-    <div class="avth"><span>Leaks - L/min</span><span>Median: <b>${f1(s.lk50)}</b></span><span>95th percentile: <b>${f1(s.lk95)}</b></span><span>Maximum: <b>${f1(s.lkMax)}</b></span></div>
-    <div class="avth"><span>Events per hour</span><span>AI: <b>${f1(s.ai)}</b></span><span>HI: <b>${f1(s.hi)}</b></span><span>AHI: <b>${f1(s.ahi)}</b></span></div>
-    <div class="avth"><span>Apnea Index</span><span>Central: <b>${f1(s.caI)}</b></span><span>Obstructive: <b>${f1(s.oaI)}</b></span><span>Unknown: <b>${f1(s.uaI)}</b></span></div>
-    ${line('Cheyne-Stokes respiration (average duration per night)', `<b>${csrTxt}</b>`)}
-    <div class="avcap">Usage - hours</div>
-    ${nightChart(rows, { bars: r => (r.usage_minutes || 0) / 60, barColor: r => r.usage_minutes >= 240 ? AV.green : AV.red, y1: Math.max(8, Math.ceil(Math.max(0, ...rows.map(r => (r.usage_minutes || 0) / 60)))), ticks: [0, 2, 4, 6, 8].filter(v => v <= Math.max(8, Math.ceil(Math.max(0, ...rows.map(r => (r.usage_minutes || 0) / 60))))), ref: 4, dayLabels: true, h: 118, label: 'Usage hours per night' })}
-    <p class="avnote"><span class="sw" style="background:${AV.green}"></span> 4 hours or more &nbsp; <span class="sw" style="background:${AV.red}"></span> under 4 hours &nbsp; <span class="dot"></span> 4-hour compliance threshold. Percentile values are hours-weighted averages of each night's value.</p>
-    ${repFoot}</section>`);
-
-  // ---- 2. Therapy report: CPAP/APAP ----
-  const lkMax = r => pick(r, 'lk', 'max', 'leak_max'), lk95 = lk('lk', 'p95', 'leak_95'), lk50 = lk('lk', 'p50', 'leak_50'), mp95 = lk('mp', 'p95', 'press_95'), mp50 = lk('mp', 'p50', 'press_50'), mpMax = lk('mp', 'max', 'press_max');
-  const srow = (l, v, cls) => `<div class="avs ${cls || ''}"><span>${l}</span><b>${v}</b></div>`;
-  const chartRow = (title, unit, stats, svg) => `<div class="avrow"><div class="avstat">${stats}</div><div class="avchart"><div class="avct">${title} <span>(${unit})</span></div>${svg}</div></div>`;
-  const mxv = fn => Math.max(0, ...rows.map(fn).filter(isN));
-  const maxMean = fn => f1(avgOf(fn));
-  pages.push(`<section class="rpage">${repHead(sub)}${head('Therapy Report: CPAP/APAP')}
-    <div class="avband dark"><span>${esc(model)}</span><span>${p.device_serial ? 'SN: ' + esc(p.device_serial) : ''}</span></div>
-    ${chartRow('Usage', 'hours', srow('Usage days', `${used.length}/${n} (${pct(used.length, n)})`) + srow('≥ 4 hours days', `${ge4} (${pct(ge4, n)})`, 'g') + srow('&lt; 4 hours days', `${lt4} (${pct(lt4, n)})`, 'r') + srow('Days not used', `${none} (${pct(none, n)})`) + srow('Usage (avg)', num(s.avgUsageMin / 60, 1) + ' hrs'),
-      nightChart(rows, { bars: r => (r.usage_minutes || 0) / 60, barColor: r => r.usage_minutes >= 240 ? AV.green : AV.red, y1: Math.max(8, Math.ceil(mxv(r => (r.usage_minutes || 0) / 60))), ticks: [0, 2, 4, 6, 8], ref: 4, dayLabels: true, label: 'Usage hours' }))}
-    ${chartRow('Leak', 'L/min', srow('Set threshold', '24.0 L/min') + srow('Maximum (avg)', maxMean(lkMax)) + srow('95th % (avg)', maxMean(lk95), 'y') + srow('Median (avg)', maxMean(lk50), 'y'),
-      nightChart(rows, { bars: lk95, barColor: () => AV.yellow, lines: [{ fn: lk50, color: '#7a5d00' }], y1: Math.max(40, Math.ceil(mxv(lk95) / 20) * 20), ref: 24, dayLabels: true, label: 'Leak per night' }))}
-    ${chartRow('Pressure', 'cmH₂O', srow('Set mode', esc(modeName)) + (prM ? srow('Set Min Pressure', prM[1]) + srow('Set Max Pressure', prM[2]) : prC ? srow('Set Pressure', prC[1]) : '') + srow('Maximum (avg)', maxMean(mpMax)) + srow('95th % (avg)', maxMean(mp95), 'b') + srow('Median (avg)', maxMean(mp50), 'b'),
-      nightChart(rows, { bars: mp95, barColor: () => AV.blue, y1: Math.max(8, Math.ceil(mxv(mp95) / 4) * 4 + 2), dayLabels: true, label: 'Pressure per night (95th percentile)' }))}
-    ${chartRow('AHI', 'events/hour', srow('AHI (avg)', f1(s.ahi)) + srow('HI (avg)', f1(s.hi), 'p2') + srow('AI (avg)', f1(s.ai), 'p') + srow('CAI (avg)', f1(s.caI)) + srow('OAI (avg)', f1(s.oaI)) + srow('UAI (avg)', f1(s.uaI)) + srow('CSR % (avg)', hasCsr ? num(s.csrPct, 1) : '–'),
-      nightChart(rows, { stack: [{ fn: r => r.ai, color: AV.purple }, { fn: r => r.hi, color: AV.purple2 }], y1: Math.max(10, Math.ceil(mxv(r => (r.ai || 0) + (r.hi || 0)) / 5) * 5), ref: 5, dayLabels: true, label: 'AHI per night' }))}
-    <p class="avnote">Bars: usage green at 4 hours or more and red under 4; leak is the nightly 95th percentile with a line at the median and a dotted line at 24 L/min; pressure is the nightly 95th percentile; AHI is the nightly total with the apnea index (dark) and hypopnea index (light) stacked. Averages are across the nights shown.</p>
-    ${repFoot}</section>`);
-
-  // ---- 3. Detailed report: most recent night ----
-  const lr = last || rows[n - 1], hrs = (lr.usage_minutes || 0) / 60, ex = (d && d.events) || [];
-  const idx = k => isN(lr[k + '_count']) && hrs ? num(lr[k + '_count'] / hrs, 1) : '–';
-  const sr = d && d.series, hasS = sr && sr.t && sr.t.length, mxs = k => Math.max(0, ...((sr && sr[k]) || []).filter(isN));
-  const ts = !hasS ? '<p class="muted small">No per-minute curves are stored for this night. Import the whole SD card (including DATALOG) to see them.</p>' :
-    (sr.mp ? timeChart(sr, sr.mp, { title: 'Pressure', unit: 'cmH₂O', y1: Math.max(8, Math.ceil((mxs('mp') + 0.5) / 2) * 2), refs: prM ? [{ v: +prM[1], dash: '4 3' }, { v: +prM[2], dash: '4 3' }] : prC ? [{ v: +prC[1], dash: '4 3' }] : [] }) : '') +
-    (sr.lk ? timeChart(sr, sr.lk, { title: 'Leak', unit: 'L/min', color: '#a07800', y1: Math.max(40, Math.ceil(mxs('lk') / 20) * 20), refs: [{ v: 24 }] }) : '');
-  pages.push(`<section class="rpage">${repHead(sub)}${head('Detailed Report')}
-    <div class="avband dark"><span>${esc(model)}</span><span>${fLong(lr.session_date)} · Night Profile</span></div>
-    ${line('Serial number', esc(p.device_serial || '–'))}${line('Mode / min - max pressure', esc(modeName + (prM ? ` / ${prM[1]} – ${prM[2]} cmH₂O` : prC ? ` / ${prC[1]} cmH₂O` : '')))}${line('EPR / level', esc(!epr ? '–' : /^Off/.test(epr) ? 'Off' : (eprM && eprM[1] ? eprM[1] : 'On') + ' / ' + (eprM ? eprM[2] : '–')))}
-    ${band('Statistics')}
-    ${line('Usage', `<b>${hml(lr.usage_minutes)}</b>`)}
-    <div class="avth"><span>Leak - L/min</span><span>Median: <b>${f1(lk50(lr))}</b></span><span>95th %: <b>${f1(lk95(lr))}</b></span><span>Maximum: <b>${f1(lkMax(lr))}</b></span></div>
-    <div class="avth"><span>Pressure - cmH₂O</span><span>Median: <b>${f1(mp50(lr))}</b></span><span>95th %: <b>${f1(mp95(lr))}</b></span><span>Maximum: <b>${f1(mpMax(lr))}</b></span></div>
-    <div class="avth"><span>Events per hour</span><span>AI: <b>${f1(lr.ai)}</b></span><span>HI: <b>${f1(lr.hi)}</b></span><span>AHI: <b>${f1(lr.ahi)}</b></span></div>
-    <div class="avth"><span>Event types per hour</span><span>Central: <b>${idx('ca')}</b></span><span>Obstructive: <b>${idx('oa')}</b></span><span>Unknown: <b>${idx('ua')}</b></span></div>
-    ${line('RERA index', `<b>${idx('rera')}</b>`)}
-    ${line('Cheyne-Stokes respiration (duration this night)', `<b>${isN(lr.csr_minutes) ? num(lr.csr_minutes, 0) + ' minutes' : '–'}</b>`)}
-    <div class="avrowd">${ts}</div>
-    <div class="avct" style="margin-top:8px">Events <span>(dark = 10 seconds or more; dotted line = 24 L/min leak threshold; dashed = set pressure)</span></div>
-    ${eventTimeline(d, lr)}
-    ${repFoot}</section>`);
-
-  // ---- 4. Daily data table ----
-  const PER = 36, chunks = []; for (let i = 0; i < n; i += PER) chunks.push(rows.slice(i, i + PER));
-  chunks.forEach((ch, ci) => {
-    pages.push(`<section class="rpage">${repHead(sub)}
-      <div class="rsec"><h2>Daily data${chunks.length > 1 ? ` (${ci + 1} of ${chunks.length})` : ''}</h2><span class="cap">oldest first</span></div>
-      <table class="rtbl log"><tr><th>Date</th><th class="num">Usage</th><th class="num">AHI</th><th class="num">AI</th><th class="num">HI</th><th class="num">Leak 50%</th><th class="num">Leak 95%</th><th class="num">Press 50%</th><th class="num">Press 95%</th><th class="num">Press max</th></tr>
-      ${ch.map(r => `<tr><td><b>${fShort(r.session_date)}</b></td><td class="num ${r.usage_minutes > 0 && r.usage_minutes < 240 ? 'hot' : ''}">${r.usage_minutes > 0 ? hm(r.usage_minutes) : '–'}</td><td class="num ${isN(r.ahi) && r.ahi >= 5 ? 'hot' : ''}">${f1(r.ahi)}</td><td class="num">${f1(r.ai)}</td><td class="num">${f1(r.hi)}</td><td class="num">${f1(lk50(r))}</td><td class="num">${f1(lk95(r))}</td><td class="num">${f1(mp50(r))}</td><td class="num">${f1(mp95(r))}</td><td class="num">${f1(mpMax(r))}</td></tr>`).join('')}</table>
-      ${ci === chunks.length - 1 ? `<p class="small muted">Usage under 4 hours and AHI of 5 or more are highlighted. A dash means no value was recorded.</p>
-      <p class="small" style="margin-top:16px;border-top:1px solid var(--ink);padding-top:10px;max-width:640px"><b>About this report.</b> MFZ CPAP Data Manager generates this report from SD-card data exported by the CPAP device. The layout follows the compliance, therapy and detailed reports that clinics are used to seeing, but this is not an official ResMed AirView document and is not endorsed by ResMed. It is a data display tool, not a diagnosis, and does not replace advice from a doctor.</p>
-      <p class="small mono">Generated ${fLong(new Date().toISOString().slice(0, 10))}</p>` : ''}
-      ${repFoot}</section>`);
-  });
-  return `<div id="reportCard" class="rep">${pages.join('')}</div>`;
-}
-
 async function generateReport() {
   const from = $('repFrom').value, to = $('repTo').value, out = $('reportOut');
   if (!patientId) return;
   const rows = sessions.filter(r => (!from || r.session_date >= from) && (!to || r.session_date <= to));
   if (!rows.length) { out.innerHTML = '<div class="msg info">No nights in that period.</div>'; return; }
-  if ($('repFormat').value === 'clinic') {
-    out.innerHTML = '<div class="card muted">Building report…</div>';
-    const lastC = [...rows].reverse().find(r => r.usage_minutes > 0) || rows[rows.length - 1];
-    let dc; try { dc = await loadDay(lastC); } catch (e) { dc = { series: null, events: [] }; }
-    out.innerHTML = buildClinicReport(rows, patients.find(x => x.id === patientId) || { full_name: '' }, dc, lastC); return;
-  }
+  if (!window.MFZReport) { out.innerHTML = '<div class="msg err">Report engine not loaded.</div>'; return; }
   out.innerHTML = '<div class="card muted">Building report…</div>';
   const last = [...rows].reverse().find(r => r.usage_minutes > 0) || rows[rows.length - 1];
   let d; try { d = await loadDay(last); } catch (e) { d = { series: null, events: [] }; }
-  out.innerHTML = buildReport(rows, patients.find(x => x.id === patientId) || { full_name: '' }, '', last, d);
+  const pat = patients.find(x => x.id === patientId) || { full_name: '' };
+  ensureMfzCss();
+  const sortDir = $('repSort') ? $('repSort').value : 'desc';
+  out.innerHTML = window.MFZReport.buildUnifiedReportHTML(rows, pat, d, { sortDir, allRows: sessions, includeAnomalies: true, wrapId: 'reportCard' });
+  window.MFZReport.bindSortToggle(out, next => { if ($('repSort')) $('repSort').value = next; });
 }
 $('btnReport').onclick = generateReport;
-$('btnPrint').onclick = async () => {
-  if (!$('reportCard')) await generateReport();
-  if (!$('reportCard')) return;
-  const sec = $('tab-report'); sec.classList.add('printing');
-  setTimeout(() => { window.print(); sec.classList.remove('printing'); }, 400);
+if ($('repSort')) $('repSort').onchange = () => { if ($('reportCard')) generateReport(); };
+function triggerPrintSection(sec, docTitle, msgEl) {
+  if (msgEl) msgEl.innerHTML = '';
+  const prevTitle = document.title;
+  let didPrint = false;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    sec.classList.remove('printing');
+    document.title = prevTitle;
+    window.removeEventListener('beforeprint', onBefore);
+    window.removeEventListener('afterprint', cleanup);
+  };
+  const onBefore = () => { didPrint = true; };
+  window.addEventListener('beforeprint', onBefore);
+  window.addEventListener('afterprint', cleanup);
+  sec.classList.add('printing');
+  if (docTitle) document.title = docTitle;
+  try {
+    window.print();
+  } catch (e) {
+    cleanup();
+    if (msgEl) msg(msgEl, 'Could not open print dialog: ' + (e.message || e), 'err');
+    return;
+  }
+  // If browser blocked window.print() (common inside sandboxed preview iframes), beforeprint never fires.
+  setTimeout(() => {
+    if (!didPrint) {
+      cleanup();
+      if (msgEl) {
+        const href = esc(location.href);
+        msgEl.innerHTML = `<div class="msg err">Your browser blocked the print dialog inside this embedded preview frame. <a href="${href}" target="_blank" rel="noopener" style="color:inherit;font-weight:700;text-decoration:underline">Open app in a new tab</a> to use Print / Save as PDF.</div>`;
+      }
+    }
+  }, 500);
+}
+$('btnPrint').onclick = () => {
+  const sec = $('tab-report');
+  const pat = patients.find(x => x.id === patientId) || { full_name: '' };
+  const title = `MFZ CPAP Report${pat.full_name ? ' - ' + pat.full_name : ''}`;
+  const run = () => triggerPrintSection(sec, title, $('repMsg'));
+  if ($('reportCard')) {
+    run();
+  } else {
+    generateReport().then(() => { if ($('reportCard')) run(); });
+  }
 };
 
 // ---------- Daily report (one night, PDF via the browser's Save as PDF) ----------
