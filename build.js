@@ -48,7 +48,7 @@ async function main() {
   if (inline.length !== 1) { console.error('BERHENTI: dijangka tepat satu skrip inline, jumpa ' + inline.length); process.exit(1); }
   const hash = crypto.createHash('sha256').update(inline[0][1]).digest('base64');
   const connect = url ? new URL(url).origin : 'https://*.supabase.co https://*.supabase.in';
-  const csp = ["default-src 'none'", "script-src 'self' 'sha256-" + hash + "'", "style-src 'self' 'unsafe-inline'", "img-src 'self' data:", "connect-src 'self' " + connect,
+  const csp = ["default-src 'none'", "script-src 'self' 'sha256-" + hash + "'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com", "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data:", "connect-src 'self' " + connect,
     "base-uri 'none'", "form-action 'self'", "object-src 'none'"].join('; ');
   const meta = '<meta http-equiv="Content-Security-Policy" content="' + csp + '">\n';
   if (!html.includes('<script src="vendor/')) { console.error('BERHENTI: index.html tiada rujukan vendor/'); process.exit(1); }
